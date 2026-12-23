@@ -4,6 +4,8 @@ A keyboard-first, local-first terminal app for projects, tasks and Markdown
 notes. Everything is stored in one SQLite file on your machine; there is no
 account and no network access.
 
+![Dashboard with overdue and upcoming tasks, project progress and recent notes](docs/images/overview.png)
+
 - **Projects** with sections, milestones, dates and progress.
 - **Tasks** with subtasks, priorities, tags, filters and bulk completion.
 - **Notes** with a Markdown editor, live preview, autosave, `[[links]]`,
@@ -12,6 +14,12 @@ account and no network access.
 - **Full-text search** and a command palette.
 - A scriptable **command line** with JSON output.
 - **Backups**, and import and export as Markdown or JSON.
+
+![A note being edited next to its live preview](docs/images/note.png)
+
+| Project | Calendar |
+|---|---|
+| ![A project with nested tasks and notes](docs/images/project.png) | ![A month with due dates and an agenda](docs/images/calendar.png) |
 
 ## Install
 
