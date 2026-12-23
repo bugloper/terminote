@@ -2,6 +2,8 @@
 package components
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -41,8 +43,10 @@ func Panel(st styles.Styles, title string, lines []string, offset, width, height
 	return b.String()
 }
 
-// Fit truncates or pads s to exactly width cells.
+// Fit truncates or pads s to exactly width cells. Tabs become spaces because
+// their width depends on where the terminal happens to draw them.
 func Fit(s string, width int) string {
+	s = strings.ReplaceAll(s, "\t", "    ")
 	s = ansi.Truncate(s, width, "…")
 	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
 }
@@ -65,10 +69,11 @@ type Segment struct {
 	Style lipgloss.Style
 }
 
-// Row lays out a list row: left segments, then a right-aligned segment. The
-// last left segment gives way first when space is short. A selected row gets a
-// marker, and a highlight as well when its panel has focus.
-func Row(st styles.Styles, left []Segment, right Segment, width int, selected, focused bool) string {
+// Row lays out a list row: left segments, then right-aligned ones. The last
+// left segment gives way first when space is short, and right segments are
+// dropped when they would crowd out the left. A selected row gets a marker, and
+// a highlight as well when its panel has focus.
+func Row(st styles.Styles, left, right []Segment, width int, selected, focused bool) string {
 	marker := "  "
 	if selected {
 		marker = "▌ "
@@ -80,22 +85,53 @@ func Row(st styles.Styles, left []Segment, right Segment, width int, selected, f
 		return s.Style.Render(s.Text)
 	}
 	free := width - ansi.StringWidth(marker)
-	if w := ansi.StringWidth(right.Text); w > 0 && w+12 <= free {
+	tail := ""
+	for i := len(right) - 1; i >= 0; i-- { // the rightmost matters most
+		w := ansi.StringWidth(right[i].Text)
+		if w == 0 {
+			continue
+		}
+		if w+1+14 > free {
+			break
+		}
 		free -= w + 1
-	} else {
-		right.Text = ""
+		tail = paint(Segment{" ", st.Text}) + paint(right[i]) + tail
 	}
-	out := paint(Segment{marker, st.Accent})
+	var out strings.Builder
+	out.WriteString(paint(Segment{marker, st.Accent}))
 	for _, seg := range left {
 		seg.Text = ansi.Truncate(seg.Text, free, "…")
 		free -= ansi.StringWidth(seg.Text)
-		out += paint(seg)
+		out.WriteString(paint(seg))
 	}
-	out += paint(Segment{strings.Repeat(" ", max(0, free)), st.Text})
-	if right.Text != "" {
-		out += paint(Segment{" ", st.Text}) + paint(right)
+	out.WriteString(paint(Segment{strings.Repeat(" ", max(0, free)), st.Text}))
+	out.WriteString(tail)
+	return Fit(out.String(), width)
+}
+
+// Bar draws a progress bar followed by the numbers.
+func Bar(st styles.Styles, done, total, width int) string {
+	filled := 0
+	if total > 0 {
+		filled = done * width / total
 	}
-	return out
+	return st.Success.Render(strings.Repeat("█", filled)) + st.Faint.Render(strings.Repeat("░", width-filled)) +
+		st.Muted.Render(fmt.Sprintf(" %d/%d", done, total))
+}
+
+// Sparkline draws one column per value.
+func Sparkline(st styles.Styles, values []int) string {
+	levels := []rune("▁▂▃▄▅▆▇█")
+	top := max(1, slices.Max(values))
+	var b strings.Builder
+	for _, v := range values {
+		if v == 0 {
+			b.WriteString(st.Faint.Render(string(levels[0])))
+			continue
+		}
+		b.WriteString(st.Success.Render(string(levels[(v*(len(levels)-1)+top-1)/top])))
+	}
+	return b.String()
 }
 
 // Overlay centres box over a dimmed background of width x height cells.
@@ -106,8 +142,12 @@ func Overlay(st styles.Styles, background, box string, width, height int) string
 	}
 	x := max(0, (width-lipgloss.Width(box))/2)
 	y := max(0, (height-lipgloss.Height(box))/2)
-	return lipgloss.NewCompositor(
+	drawn := strings.Split(lipgloss.NewCompositor(
 		lipgloss.NewLayer(strings.Join(lines, "\n")),
 		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
-	).Render()
+	).Render(), "\n")
+	for i := range drawn { // the compositor drops trailing blanks
+		drawn[i] = Fit(drawn[i], width)
+	}
+	return strings.Join(drawn, "\n")
 }

@@ -4,6 +4,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -11,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	"modernc.org/sqlite" // also registers the "sqlite" driver
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/bugloper/terminote/migrations"
 )
@@ -44,20 +46,39 @@ func Open(ctx context.Context, path string, busyTimeout time.Duration) (*sql.DB,
 	// microseconds, and it rules out SQLITE_BUSY between our own goroutines;
 	// WAL and the busy timeout handle other processes.
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db, migrations.FS); err != nil {
+	err = retryBusy(ctx, busyTimeout, func() error {
+		if err := snapshotBeforeMigration(ctx, db, path); err != nil {
+			return err
+		}
+		return migrate(ctx, db, migrations.FS)
+	})
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return db, nil
 }
 
-// dsn escapes path as a file URI: "Application Support" contains a space, and
-// '?', '#' or '%' would otherwise change its meaning.
-func dsn(path string, busyTimeout time.Duration) string {
-	p := filepath.ToSlash(path)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p // Windows drive letters: file:///C:/...
+// retryBusy repeats fn while the database is locked. SQLite does not apply its
+// busy timeout while switching a new database to WAL, so two processes
+// starting together need this.
+func retryBusy(ctx context.Context, timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := fn()
+		var e *sqlite.Error
+		if !errors.As(err, &e) || e.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
+}
+
+func dsn(path string, busyTimeout time.Duration) string {
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -65,5 +86,15 @@ func dsn(path string, busyTimeout time.Duration) string {
 	// Take the write lock at BEGIN, so a transaction cannot fail half way
 	// through when it upgrades from reading to writing.
 	q.Set("_txlock", "immediate")
-	return (&url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}).String()
+	return fileURI(path, q.Encode())
+}
+
+// fileURI escapes path: "Application Support" contains a space, and '?', '#'
+// or '%' would otherwise change its meaning.
+func fileURI(path, query string) string {
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p // Windows drive letters: file:///C:/...
+	}
+	return (&url.URL{Scheme: "file", Path: p, RawQuery: query}).String()
 }

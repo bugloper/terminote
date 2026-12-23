@@ -63,7 +63,7 @@ func TestOpenAppliesPragmasOnAwkwardPaths(t *testing.T) {
 	db := openAt(t, path)
 	for name, want := range map[string]string{
 		"journal_mode": "wal", "foreign_keys": "1", "busy_timeout": "5000",
-		"user_version": "1", "integrity_check": "ok",
+		"user_version": "2", "integrity_check": "ok",
 	} {
 		if got := pragma(t, db, name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
@@ -113,27 +113,28 @@ func TestOpenRefusesNewerSchema(t *testing.T) {
 func TestFailedMigrationRollsBackAndCanBeRetried(t *testing.T) {
 	t.Parallel()
 	db := openTemp(t)
-	first, err := migrations.FS.ReadFile("0001_initial.sql")
+	fsys := fstest.MapFS{}
+	files, err := loadMigrations(migrations.FS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := func(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
-	fsys := fstest.MapFS{
-		"0001_initial.sql": file(string(first)),
-		"0002_more.sql":    file("CREATE TABLE extra (id TEXT); INSERT INTO nowhere VALUES (1);"),
+	for _, m := range files {
+		fsys[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
 	}
+	next, current := "0003_more.sql", pragma(t, db, "user_version")
+	fsys[next] = &fstest.MapFile{Data: []byte("CREATE TABLE extra (id TEXT); INSERT INTO nowhere VALUES (1);")}
 	if err := migrate(t.Context(), db, fsys); err == nil {
 		t.Fatal("broken migration succeeded")
 	}
-	if v := pragma(t, db, "user_version"); v != "1" {
-		t.Fatalf("user_version = %s after failure, want 1", v)
+	if v := pragma(t, db, "user_version"); v != current {
+		t.Fatalf("user_version = %s after failure, want %s", v, current)
 	}
-	fsys["0002_more.sql"] = file("CREATE TABLE extra (id TEXT);") // fails if the table survived
+	fsys[next] = &fstest.MapFile{Data: []byte("CREATE TABLE extra (id TEXT);")} // fails if the table survived
 	if err := migrate(t.Context(), db, fsys); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if v := pragma(t, db, "user_version"); v != "2" {
-		t.Fatalf("user_version = %s, want 2", v)
+	if v := pragma(t, db, "user_version"); v != "3" {
+		t.Fatalf("user_version = %s, want 3", v)
 	}
 }
 

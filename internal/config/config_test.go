@@ -87,3 +87,35 @@ func TestDataDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSetKeepsCommentsAndRejectsBadValues(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sub", "config.yaml")
+	if _, err := Set(path, "theme", "light"); err != nil { // no file yet
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# mine\ntheme: light # bright\neditor:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Set(path, "editor.vim", "true"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Set(path, "theme", "dark")
+	if err != nil || c.Theme != "dark" || !c.Editor.Vim || c.Path() != path {
+		t.Fatalf("config = %+v, %v", c, err)
+	}
+	before, _ := os.ReadFile(path)
+	if s := string(before); !strings.Contains(s, "# mine") || !strings.Contains(s, "# bright") {
+		t.Errorf("comments were lost:\n%s", s)
+	}
+	if _, err := Set(path, "theme", "neon"); err == nil {
+		t.Error("an invalid value was accepted")
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(before) {
+		t.Error("a rejected change altered the file")
+	}
+	if files, _ := os.ReadDir(filepath.Dir(path)); len(files) != 1 {
+		t.Errorf("temporary files were left behind: %v", files)
+	}
+}

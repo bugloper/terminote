@@ -2,21 +2,33 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/bugloper/terminote/internal/config"
 )
 
-func testConfig(t *testing.T) config.Config {
+// testConfig goes through a real config file, so that every path derived from
+// the database path lands in the temporary directory too.
+func testConfig(t testing.TB) config.Config {
 	t.Helper()
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "none.yaml"), false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	body := fmt.Sprintf("database:\n  path: '%s'\n  busy_timeout: 10s\n", filepath.Join(dir, "t.db"))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database = config.Database{Path: filepath.Join(t.TempDir(), "t.db"), BusyTimeout: 10 * time.Second}
+	if !strings.HasPrefix(cfg.Backup.Directory, dir) {
+		t.Fatalf("test would write backups to %s", cfg.Backup.Directory)
+	}
 	return cfg
 }
 

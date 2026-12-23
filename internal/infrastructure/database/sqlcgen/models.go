@@ -4,104 +4,127 @@
 
 package sqlcgen
 
-import (
-	"database/sql"
-)
+type Attachment struct {
+	ID        string `json:"id"`
+	NoteID    string `json:"note_id"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Data      []byte `json:"data"`
+	CreatedAt string `json:"created_at"`
+}
 
 type Milestone struct {
-	ID          string
-	ProjectID   string
-	Name        string
-	Description string
-	DueDate     sql.NullString
-	Position    int64
-	CompletedAt sql.NullString
-	CreatedAt   string
-	UpdatedAt   string
+	ID          string  `json:"id"`
+	ProjectID   string  `json:"project_id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	DueDate     *string `json:"due_date"`
+	Position    int64   `json:"position"`
+	CompletedAt *string `json:"completed_at"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
 }
 
 type Note struct {
-	ID          string
-	WorkspaceID string
-	ProjectID   sql.NullString
-	Title       string
-	Content     string
-	DailyDate   sql.NullString
-	CreatedAt   string
-	UpdatedAt   string
-	ArchivedAt  sql.NullString
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspace_id"`
+	ProjectID   *string `json:"project_id"`
+	Title       string  `json:"title"`
+	Content     string  `json:"content"`
+	DailyDate   *string `json:"daily_date"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	ArchivedAt  *string `json:"archived_at"`
+	Revision    int64   `json:"revision"`
 }
 
 type NoteLink struct {
-	SourceNoteID string
-	TargetTitle  string
-	TargetNoteID sql.NullString
+	SourceNoteID string  `json:"source_note_id"`
+	TargetTitle  string  `json:"target_title"`
+	TargetNoteID *string `json:"target_note_id"`
 }
 
 type NoteTag struct {
-	NoteID string
-	TagID  string
+	NoteID string `json:"note_id"`
+	TagID  string `json:"tag_id"`
 }
 
 type Project struct {
-	ID          string
-	WorkspaceID string
-	Name        string
-	Slug        string
-	Description string
-	Color       string
-	Status      string
-	Priority    int64
-	StartDate   sql.NullString
-	DueDate     sql.NullString
-	CreatedAt   string
-	UpdatedAt   string
-	ArchivedAt  sql.NullString
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspace_id"`
+	Name        string  `json:"name"`
+	Slug        string  `json:"slug"`
+	Description string  `json:"description"`
+	Color       string  `json:"color"`
+	Status      string  `json:"status"`
+	Priority    int64   `json:"priority"`
+	StartDate   *string `json:"start_date"`
+	DueDate     *string `json:"due_date"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	ArchivedAt  *string `json:"archived_at"`
+}
+
+type Recent struct {
+	Kind   string `json:"kind"`
+	Value  string `json:"value"`
+	UsedAt string `json:"used_at"`
+}
+
+type SearchDocument struct {
+	ID       int64  `json:"id"`
+	Kind     string `json:"kind"`
+	EntityID string `json:"entity_id"`
+}
+
+type SearchIndex struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type Section struct {
-	ID        string
-	ProjectID string
-	Name      string
-	Position  int64
-	CreatedAt string
-	UpdatedAt string
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	Position  int64  `json:"position"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 type Tag struct {
-	ID          string
-	WorkspaceID string
-	Name        string
-	CreatedAt   string
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	CreatedAt   string `json:"created_at"`
 }
 
 type Task struct {
-	ID          string
-	WorkspaceID string
-	ProjectID   sql.NullString
-	SectionID   sql.NullString
-	MilestoneID sql.NullString
-	ParentID    sql.NullString
-	Title       string
-	Description string
-	Status      string
-	Priority    int64
-	StartDate   sql.NullString
-	DueDate     sql.NullString
-	Position    int64
-	CompletedAt sql.NullString
-	CreatedAt   string
-	UpdatedAt   string
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspace_id"`
+	ProjectID   *string `json:"project_id"`
+	SectionID   *string `json:"section_id"`
+	MilestoneID *string `json:"milestone_id"`
+	ParentID    *string `json:"parent_id"`
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	Status      string  `json:"status"`
+	Priority    int64   `json:"priority"`
+	StartDate   *string `json:"start_date"`
+	DueDate     *string `json:"due_date"`
+	Position    int64   `json:"position"`
+	CompletedAt *string `json:"completed_at"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
 }
 
 type TaskTag struct {
-	TaskID string
-	TagID  string
+	TaskID string `json:"task_id"`
+	TagID  string `json:"tag_id"`
 }
 
 type Workspace struct {
-	ID        string
-	Name      string
-	CreatedAt string
-	UpdatedAt string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }

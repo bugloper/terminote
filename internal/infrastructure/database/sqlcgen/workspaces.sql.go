@@ -16,10 +16,10 @@ WHERE NOT EXISTS (SELECT 1 FROM workspaces)
 `
 
 type CreateFirstWorkspaceParams struct {
-	ID        string
-	Name      string
-	CreatedAt string
-	UpdatedAt string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // A single statement, so two processes starting at once cannot both insert.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bugloper/terminote/internal/domain"
 	"github.com/bugloper/terminote/internal/domain/project"
 )
 
@@ -29,10 +30,20 @@ func New(repo project.Repository, workspaceID string, now func() time.Time) *Ser
 // numeric suffix when needed. The unique index decides whether a slug is free,
 // so concurrent creates cannot collide.
 func (s *Service) Create(ctx context.Context, name, description string) (project.Project, error) {
-	p, err := project.New(s.workspaceID, name, description, s.now())
+	return s.CreateWith(ctx, func(p *project.Project) { p.Name, p.Description = name, description })
+}
+
+// CreateWith is Create with any of the fields filled in by set.
+func (s *Service) CreateWith(ctx context.Context, set func(*project.Project)) (project.Project, error) {
+	p, err := project.New(s.workspaceID, "new", "", s.now())
 	if err != nil {
 		return project.Project{}, err
 	}
+	set(&p)
+	if err := p.Validate(); err != nil {
+		return project.Project{}, err
+	}
+	p.Slug = project.Slugify(p.Name)
 	base := p.Slug
 	for n := 2; n <= maxSlugAttempts; n++ {
 		err = s.repo.Create(ctx, p)
@@ -44,7 +55,62 @@ func (s *Service) Create(ctx context.Context, name, description string) (project
 		}
 		p.Slug = fmt.Sprintf("%s-%d", base, n)
 	}
-	return project.Project{}, fmt.Errorf("create project %q: %w", name, err)
+	return project.Project{}, fmt.Errorf("create project %q: %w", p.Name, err)
+}
+
+// Edit applies change to a stored project and validates the result.
+func (s *Service) Edit(ctx context.Context, id string, change func(*project.Project)) (project.Project, error) {
+	p, err := s.repo.Update(ctx, id, func(p *project.Project) error {
+		change(p)
+		p.UpdatedAt = s.now().UTC()
+		return p.Validate()
+	})
+	if err != nil {
+		return p, fmt.Errorf("edit project: %w", err)
+	}
+	return p, nil
+}
+
+// SetArchived archives a project, or restores it to Active.
+func (s *Service) SetArchived(ctx context.Context, id string, archived bool) (project.Project, error) {
+	return s.Edit(ctx, id, func(p *project.Project) {
+		if archived {
+			p.SetStatus(project.Archived, s.now())
+		} else if p.Status == project.Archived {
+			p.SetStatus(project.Active, s.now())
+		}
+	})
+}
+
+// AddSection appends a section to a project.
+func (s *Service) AddSection(ctx context.Context, projectID, name string) (project.Section, error) {
+	sec, err := project.NewSection(projectID, name, s.now())
+	if err != nil {
+		return sec, err
+	}
+	if err := s.repo.CreateSection(ctx, sec); err != nil {
+		return sec, fmt.Errorf("add section: %w", err)
+	}
+	return sec, nil
+}
+
+// RenameSection changes a section's name.
+func (s *Service) RenameSection(ctx context.Context, id, name string) error {
+	name, err := domain.CleanLine("name", name, 120)
+	if err != nil {
+		return err
+	}
+	return s.repo.RenameSection(ctx, id, name, s.now())
+}
+
+// MoveSection shifts a section by delta places.
+func (s *Service) MoveSection(ctx context.Context, id string, delta int) error {
+	return s.repo.MoveSection(ctx, id, delta)
+}
+
+// DeleteSection removes a section; its tasks stay in the project.
+func (s *Service) DeleteSection(ctx context.Context, id string) error {
+	return s.repo.DeleteSection(ctx, id)
 }
 
 // List returns every project, archived ones included, ordered by name.

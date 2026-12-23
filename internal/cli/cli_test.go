@@ -19,7 +19,7 @@ func newSandbox(t *testing.T) sandbox {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	body := fmt.Sprintf("database:\n  path: '%s'\n", filepath.Join(dir, "t.db"))
+	body := fmt.Sprintf("database:\n  path: '%s'\nbackup:\n  directory: '%s'\n", filepath.Join(dir, "t.db"), filepath.Join(dir, "backups"))
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

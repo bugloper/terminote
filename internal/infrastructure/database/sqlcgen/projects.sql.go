@@ -7,8 +7,39 @@ package sqlcgen
 
 import (
 	"context"
-	"database/sql"
 )
+
+const createMilestone = `-- name: CreateMilestone :exec
+INSERT INTO milestones (id, project_id, name, description, due_date, position, completed_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateMilestoneParams struct {
+	ID          string  `json:"id"`
+	ProjectID   string  `json:"project_id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	DueDate     *string `json:"due_date"`
+	Position    int64   `json:"position"`
+	CompletedAt *string `json:"completed_at"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+}
+
+func (q *Queries) CreateMilestone(ctx context.Context, arg CreateMilestoneParams) error {
+	_, err := q.db.ExecContext(ctx, createMilestone,
+		arg.ID,
+		arg.ProjectID,
+		arg.Name,
+		arg.Description,
+		arg.DueDate,
+		arg.Position,
+		arg.CompletedAt,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
 
 const createProject = `-- name: CreateProject :exec
 INSERT INTO projects (
@@ -18,19 +49,19 @@ INSERT INTO projects (
 `
 
 type CreateProjectParams struct {
-	ID          string
-	WorkspaceID string
-	Name        string
-	Slug        string
-	Description string
-	Color       string
-	Status      string
-	Priority    int64
-	StartDate   sql.NullString
-	DueDate     sql.NullString
-	CreatedAt   string
-	UpdatedAt   string
-	ArchivedAt  sql.NullString
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspace_id"`
+	Name        string  `json:"name"`
+	Slug        string  `json:"slug"`
+	Description string  `json:"description"`
+	Color       string  `json:"color"`
+	Status      string  `json:"status"`
+	Priority    int64   `json:"priority"`
+	StartDate   *string `json:"start_date"`
+	DueDate     *string `json:"due_date"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	ArchivedAt  *string `json:"archived_at"`
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) error {
@@ -50,6 +81,191 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) er
 		arg.ArchivedAt,
 	)
 	return err
+}
+
+const createSection = `-- name: CreateSection :exec
+INSERT INTO sections (id, project_id, name, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+`
+
+type CreateSectionParams struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	Position  int64  `json:"position"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func (q *Queries) CreateSection(ctx context.Context, arg CreateSectionParams) error {
+	_, err := q.db.ExecContext(ctx, createSection,
+		arg.ID,
+		arg.ProjectID,
+		arg.Name,
+		arg.Position,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const deleteMilestone = `-- name: DeleteMilestone :execrows
+DELETE FROM milestones WHERE id = ?
+`
+
+func (q *Queries) DeleteMilestone(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteMilestone, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteSection = `-- name: DeleteSection :execrows
+DELETE FROM sections WHERE id = ?
+`
+
+func (q *Queries) DeleteSection(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSection, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getMilestone = `-- name: GetMilestone :one
+SELECT id, project_id, name, description, due_date, position, completed_at, created_at, updated_at FROM milestones WHERE id = ?
+`
+
+func (q *Queries) GetMilestone(ctx context.Context, id string) (Milestone, error) {
+	row := q.db.QueryRowContext(ctx, getMilestone, id)
+	var i Milestone
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Description,
+		&i.DueDate,
+		&i.Position,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getProject = `-- name: GetProject :one
+SELECT id, workspace_id, name, slug, description, color, status, priority, start_date, due_date, created_at, updated_at, archived_at FROM projects WHERE id = ?
+`
+
+func (q *Queries) GetProject(ctx context.Context, id string) (Project, error) {
+	row := q.db.QueryRowContext(ctx, getProject, id)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Slug,
+		&i.Description,
+		&i.Color,
+		&i.Status,
+		&i.Priority,
+		&i.StartDate,
+		&i.DueDate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const getSection = `-- name: GetSection :one
+SELECT id, project_id, name, position, created_at, updated_at FROM sections WHERE id = ?
+`
+
+func (q *Queries) GetSection(ctx context.Context, id string) (Section, error) {
+	row := q.db.QueryRowContext(ctx, getSection, id)
+	var i Section
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Position,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listMilestones = `-- name: ListMilestones :many
+SELECT m.id, m.project_id, m.name, m.description, m.due_date, m.position, m.completed_at, m.created_at, m.updated_at FROM milestones m JOIN projects p ON p.id = m.project_id
+WHERE p.workspace_id = ? ORDER BY m.due_date IS NULL, m.due_date, m.id
+`
+
+func (q *Queries) ListMilestones(ctx context.Context, workspaceID string) ([]Milestone, error) {
+	rows, err := q.db.QueryContext(ctx, listMilestones, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Milestone
+	for rows.Next() {
+		var i Milestone
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Description,
+			&i.DueDate,
+			&i.Position,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectSections = `-- name: ListProjectSections :many
+SELECT id, project_id, name, position, created_at, updated_at FROM sections WHERE project_id = ? ORDER BY position, id
+`
+
+func (q *Queries) ListProjectSections(ctx context.Context, projectID string) ([]Section, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectSections, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Section
+	for rows.Next() {
+		var i Section
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Position,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listProjects = `-- name: ListProjects :many
@@ -91,4 +307,122 @@ func (q *Queries) ListProjects(ctx context.Context, workspaceID string) ([]Proje
 		return nil, err
 	}
 	return items, nil
+}
+
+const listSections = `-- name: ListSections :many
+SELECT s.id, s.project_id, s.name, s.position, s.created_at, s.updated_at FROM sections s JOIN projects p ON p.id = s.project_id
+WHERE p.workspace_id = ? ORDER BY s.position, s.id
+`
+
+func (q *Queries) ListSections(ctx context.Context, workspaceID string) ([]Section, error) {
+	rows, err := q.db.QueryContext(ctx, listSections, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Section
+	for rows.Next() {
+		var i Section
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Position,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateMilestone = `-- name: UpdateMilestone :exec
+UPDATE milestones SET name = ?, description = ?, due_date = ?, completed_at = ?, updated_at = ? WHERE id = ?
+`
+
+type UpdateMilestoneParams struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	DueDate     *string `json:"due_date"`
+	CompletedAt *string `json:"completed_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	ID          string  `json:"id"`
+}
+
+func (q *Queries) UpdateMilestone(ctx context.Context, arg UpdateMilestoneParams) error {
+	_, err := q.db.ExecContext(ctx, updateMilestone,
+		arg.Name,
+		arg.Description,
+		arg.DueDate,
+		arg.CompletedAt,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
+}
+
+const updateProject = `-- name: UpdateProject :exec
+UPDATE projects SET name = ?, slug = ?, description = ?, color = ?, status = ?, priority = ?,
+    start_date = ?, due_date = ?, updated_at = ?, archived_at = ?
+WHERE id = ?
+`
+
+type UpdateProjectParams struct {
+	Name        string  `json:"name"`
+	Slug        string  `json:"slug"`
+	Description string  `json:"description"`
+	Color       string  `json:"color"`
+	Status      string  `json:"status"`
+	Priority    int64   `json:"priority"`
+	StartDate   *string `json:"start_date"`
+	DueDate     *string `json:"due_date"`
+	UpdatedAt   string  `json:"updated_at"`
+	ArchivedAt  *string `json:"archived_at"`
+	ID          string  `json:"id"`
+}
+
+func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) error {
+	_, err := q.db.ExecContext(ctx, updateProject,
+		arg.Name,
+		arg.Slug,
+		arg.Description,
+		arg.Color,
+		arg.Status,
+		arg.Priority,
+		arg.StartDate,
+		arg.DueDate,
+		arg.UpdatedAt,
+		arg.ArchivedAt,
+		arg.ID,
+	)
+	return err
+}
+
+const updateSection = `-- name: UpdateSection :exec
+UPDATE sections SET name = ?, position = ?, updated_at = ? WHERE id = ?
+`
+
+type UpdateSectionParams struct {
+	Name      string `json:"name"`
+	Position  int64  `json:"position"`
+	UpdatedAt string `json:"updated_at"`
+	ID        string `json:"id"`
+}
+
+func (q *Queries) UpdateSection(ctx context.Context, arg UpdateSectionParams) error {
+	_, err := q.db.ExecContext(ctx, updateSection,
+		arg.Name,
+		arg.Position,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
 }

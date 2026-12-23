@@ -5,19 +5,32 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"strings"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
+	"github.com/bugloper/terminote/internal/application/backup"
+	"github.com/bugloper/terminote/internal/application/library"
+	"github.com/bugloper/terminote/internal/application/milestones"
+	"github.com/bugloper/terminote/internal/application/notes"
 	"github.com/bugloper/terminote/internal/application/projects"
+	"github.com/bugloper/terminote/internal/application/search"
+	"github.com/bugloper/terminote/internal/application/tags"
+	"github.com/bugloper/terminote/internal/application/tasks"
+	"github.com/bugloper/terminote/internal/config"
 	"github.com/bugloper/terminote/internal/domain"
 	"github.com/bugloper/terminote/internal/domain/project"
+	"github.com/bugloper/terminote/internal/domain/task"
 	"github.com/bugloper/terminote/internal/domain/workspace"
 	"github.com/bugloper/terminote/internal/tui/components"
+	"github.com/bugloper/terminote/internal/tui/editor"
 	"github.com/bugloper/terminote/internal/tui/keymap"
 	"github.com/bugloper/terminote/internal/tui/messages"
 	"github.com/bugloper/terminote/internal/tui/screens"
@@ -26,14 +39,29 @@ import (
 
 // Options are the model's dependencies and settings.
 type Options struct {
-	Projects     *projects.Service
-	Workspace    workspace.Workspace
-	Logger       *slog.Logger
-	DatabasePath string
-	Location     *time.Location
-	Theme        string // auto, dark or light
-	DefaultView  string
-	Mouse        bool
+	Projects   *projects.Service
+	Milestones *milestones.Service
+	Tasks      *tasks.Service
+	Notes      *notes.Service
+	Tags       *tags.Service
+	Library    *library.Service
+	Search     *search.Service
+	Backup     *backup.Service
+
+	Workspace workspace.Workspace
+	Config    config.Config
+	Logger    *slog.Logger
+	Clipboard editor.Clipboard
+	// Render turns Markdown into terminal output.
+	Render func(content string, width int, dark bool) (string, error)
+	Now    func() time.Time
+}
+
+// selection remembers the chosen row of a panel, and its place in case the row
+// disappears.
+type selection struct {
+	route screens.Route
+	index int
 }
 
 // Model is the whole interface. Only Update changes it, on Bubble Tea's event
@@ -41,6 +69,7 @@ type Options struct {
 type Model struct {
 	ctx  context.Context
 	opts Options
+	cfg  config.Config
 
 	width, height int
 	styles        styles.Styles
@@ -53,59 +82,181 @@ type Model struct {
 	route   screens.Route
 	history []screens.Route
 	// selected and scroll are per panel; each uses whichever fits its content.
-	selected [panelCount]screens.Route
+	selected [panelCount]selection
 	scroll   [panelCount]int
 
-	projects []project.Project
-	loaded   bool
-	loadSeq  int
+	data    *library.Snapshot
+	loaded  bool
+	loadSeq int
+
+	taskView task.View
+	taskSort task.Sort
+	filters  map[screens.Route]string
+	marked   map[string]bool
+	day      domain.Date // selected on the calendar
+
+	doc  *document            // the open note, once loaded
+	docs map[string]*document // every note that is open or still being saved
+
+	pages [panelCount]cachedPage
 
 	form       *components.Form
+	submit     func(*components.Form) tea.Cmd
+	picker     *components.Picker
+	picking    pickerMode
+	recents    []string
+	searchSeq  int
+	confirm    *confirmation
 	help       bool
 	helpScroll int
-	notice     string
-	failed     bool // notice is an error
-	quitting   bool // quit once the save in flight has finished
+
+	notice   string
+	failed   bool // notice is an error
+	pending  int  // actions in flight
+	quitting bool // quit once everything is saved
+	lost     bool // saving failed while quitting; the next attempt may lose text
+}
+
+type confirmation struct {
+	text   string
+	action func() tea.Cmd
 }
 
 // New returns the initial model. ctx bounds background work.
 func New(ctx context.Context, opts Options) *Model {
-	dark := opts.Theme != "light"
-	start := screens.Route{Kind: screens.Kind(opts.DefaultView)}
+	cfg := opts.Config
+	dark := cfg.Theme != "light"
+	start := screens.Route{Kind: screens.Kind(cfg.DefaultView)}
 	m := &Model{
-		ctx: ctx, opts: opts, dark: dark, terminalDark: true,
-		followTheme: opts.Theme == "auto", styles: styles.New(dark),
-		open: [panelCount]bool{true, true, true}, focus: mainPanel, route: start,
+		ctx: ctx, opts: opts, cfg: cfg, dark: dark, terminalDark: true, followTheme: cfg.Theme == "auto",
+		styles: styles.New(dark), open: [panelCount]bool{true, true, true}, focus: mainPanel, route: start,
+		data: &library.Snapshot{}, taskView: task.ViewAll, taskSort: task.SortManual,
+		filters: map[screens.Route]string{}, marked: map[string]bool{}, docs: map[string]*document{},
 	}
-	m.selected[sidebar] = start
+	m.day = m.today()
+	m.selected[sidebar].route = start
 	return m
 }
 
-// Run shows the interface until the user quits.
+// Run shows the interface until the user quits. Whatever ends it, text that is
+// not saved yet is saved before Run returns.
 func Run(ctx context.Context, opts Options) error {
-	_, err := tea.NewProgram(New(ctx, opts), tea.WithContext(ctx)).Run()
-	return err
+	m := New(ctx, opts)
+	program := tea.NewProgram(m, tea.WithContext(ctx))
+
+	// Closing the terminal window sends SIGHUP, which would otherwise kill the
+	// process before the final save.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	defer signal.Stop(hangup)
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-hangup:
+			program.Quit()
+		case <-finished:
+		}
+	}()
+
+	_, err := program.Run()
+	return errors.Join(err, m.rescue())
 }
 
-func (m *Model) Init() tea.Cmd { return tea.Batch(tea.RequestBackgroundColor, m.load()) }
+// rescue saves whatever is still unsaved, or writes it to a file if the
+// database does not accept it.
+func (m *Model) rescue() error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), 10*time.Second)
+	defer cancel()
+	var errs []error
+	for _, d := range m.docs {
+		if !d.dirty() {
+			continue
+		}
+		content := d.editor.Value()
+		_, err := m.opts.Notes.Save(ctx, d.note, content)
+		if err == nil {
+			continue
+		}
+		path := filepath.Join(filepath.Dir(m.cfg.Database.Path), fmt.Sprintf("recovered-%s-%s.md", d.note.ID, m.opts.Now().Format("20060102-150405")))
+		if fileErr := os.WriteFile(path, []byte(content), 0o600); fileErr != nil {
+			errs = append(errs, fmt.Errorf("%q could not be saved: %w", d.note.Title, errors.Join(err, fileErr)))
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%q could not be saved to the database (%w); your text is in %s", d.note.Title, err, path))
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(tea.RequestBackgroundColor, m.load(), m.autoBackup())
+}
+
+// autoBackup counts as an action, so quitting waits for it to finish.
+func (m *Model) autoBackup() tea.Cmd {
+	return m.do("", func(ctx context.Context) error {
+		if err := m.opts.Backup.Automatic(ctx); err != nil {
+			m.opts.Logger.Error("automatic backup", "error", err)
+			return &userError{"The automatic backup failed; details are in terminote.log"}
+		}
+		return nil
+	})
+}
+
+func (m *Model) now() time.Time     { return m.opts.Now().In(m.cfg.Location()) }
+func (m *Model) today() domain.Date { return domain.DateOf(m.now()) }
 
 func (m *Model) load() tea.Cmd {
 	m.loadSeq++
 	seq := m.loadSeq
 	return func() tea.Msg {
-		ps, err := m.opts.Projects.List(m.ctx)
-		return messages.ProjectsLoaded{Seq: seq, Projects: ps, Err: err}
+		data, err := m.opts.Library.Load(m.ctx)
+		return messages.Loaded{Seq: seq, Data: data, Err: err}
 	}
 }
 
-func (m *Model) create(name, description string) tea.Cmd {
-	return func() tea.Msg {
-		p, err := m.opts.Projects.Create(m.ctx, name, description)
-		return messages.ProjectCreated{Project: p, Err: err}
-	}
+// userError is a failure already worded for the user.
+type userError struct{ text string }
+
+func (e *userError) Error() string { return e.text }
+
+// do runs a change in the background, then reloads. Quitting waits for it.
+func (m *Model) do(notice string, change func(ctx context.Context) error) tea.Cmd {
+	return m.doThen(func(ctx context.Context) messages.Done {
+		return messages.Done{Notice: notice, Err: change(ctx)}
+	})
 }
+
+func (m *Model) doThen(change func(ctx context.Context) messages.Done) tea.Cmd {
+	m.pending++
+	return func() tea.Msg { return change(m.ctx) }
+}
+
+// explain words an error for the user and logs unexpected ones.
+func (m *Model) explain(err error) string {
+	var invalid *domain.ValidationError
+	var worded *userError
+	switch {
+	case errors.As(err, &invalid):
+		return invalid.Error()
+	case errors.As(err, &worded):
+		return worded.text
+	case errors.Is(err, domain.ErrNotFound):
+		return "That item no longer exists"
+	}
+	m.opts.Logger.Error("action failed", "error", err)
+	return "Something went wrong; details are in terminote.log"
+}
+
+func (m *Model) say(text string)  { m.notice, m.failed = text, false }
+func (m *Model) fail(text string) { m.notice, m.failed = text, true }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.handle(msg)
+	return m, tea.Batch(cmd, m.watchDocument())
+}
+
+func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -114,162 +265,153 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.followTheme {
 			m.setTheme(m.terminalDark)
 		}
-	case messages.ProjectsLoaded:
-		m.onLoaded(msg)
-	case messages.ProjectCreated:
-		return m, m.onCreated(msg)
 	case tea.KeyPressMsg:
-		return m, m.onKey(msg)
+		return m.onKey(msg)
 	case tea.PasteMsg:
-		if m.form != nil {
-			_, cmd := m.form.Update(msg)
-			return m, cmd
-		}
+		return m.onPaste(msg)
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft && m.interactive() {
-			return m, m.onClick(msg.X, msg.Y)
+			return m.onClick(msg.X, msg.Y)
+		}
+	case tea.MouseMotionMsg:
+		if msg.Button == tea.MouseLeft && m.interactive() && m.writing() {
+			m.clickEditor(msg.X, msg.Y, true)
 		}
 	case tea.MouseWheelMsg:
 		if m.interactive() {
 			m.onWheel(msg)
 		}
-	}
-	return m, nil
-}
-
-func (m *Model) onLoaded(msg messages.ProjectsLoaded) {
-	if msg.Seq != m.loadSeq {
-		return // superseded by a newer load
-	}
-	if msg.Err != nil {
-		m.opts.Logger.Error("load projects", "error", msg.Err)
-		m.fail("Could not load projects. Press r to retry; details are in terminote.log")
-		return
-	}
-	m.projects, m.loaded = msg.Projects, true
-	if m.failed {
-		m.notice, m.failed = "", false
-	}
-}
-
-func (m *Model) onCreated(msg messages.ProjectCreated) tea.Cmd {
-	if m.form == nil {
-		return nil
-	}
-	m.form.Busy = false
-	if msg.Err != nil {
-		m.quitting = false // stay, so the text is not lost
-		var invalid *domain.ValidationError
-		if errors.As(msg.Err, &invalid) {
-			m.form.Err = invalid.Error()
-		} else {
-			m.opts.Logger.Error("create project", "error", msg.Err)
-			m.form.Err = "Could not save. Press enter to retry"
-		}
-		return nil
-	}
-	m.form = nil
-	if m.quitting {
-		return tea.Quit
-	}
-	// Show the project immediately; the reload then restores sort order.
-	m.projects = append(m.projects, msg.Project)
-	m.navigate(screens.Route{Kind: screens.Project, ProjectID: msg.Project.ID})
-	m.focus = mainPanel
-	m.notice, m.failed = "Created "+msg.Project.Name, false
-	return m.load()
-}
-
-func (m *Model) tooSmall() bool    { return m.width < minWidth || m.height < minHeight }
-func (m *Model) interactive() bool { return m.form == nil && !m.help && !m.tooSmall() }
-
-func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
-	if key.Matches(msg, keymap.ForceQuit) {
-		if m.form != nil && m.form.Busy && !m.quitting {
-			m.quitting = true // a second press quits regardless
-			return nil
-		}
-		return tea.Quit
-	}
-	switch {
-	case m.tooSmall():
-		return nil // nothing is visible to act on
-	case m.form != nil:
-		return m.onFormKey(msg)
-	case m.help:
-		m.onHelpKey(msg)
-		return nil
-	}
-
-	m.notice, m.failed = "", false
-	switch {
-	case key.Matches(msg, keymap.Quit):
-		return tea.Quit
-	case key.Matches(msg, keymap.Help):
-		m.help, m.helpScroll = true, 0
-	case key.Matches(msg, keymap.New):
-		m.openForm()
-	case key.Matches(msg, keymap.Refresh):
-		return m.load()
-	case key.Matches(msg, keymap.ToggleTheme):
-		m.followTheme = false
-		m.setTheme(!m.dark)
-	case key.Matches(msg, keymap.ToggleSidebar):
-		m.toggle(sidebar)
-	case key.Matches(msg, keymap.ToggleDetails):
-		m.toggle(details)
-	case key.Matches(msg, keymap.NextPanel):
-		m.cycleFocus(1, true)
-	case key.Matches(msg, keymap.PrevPanel):
-		m.cycleFocus(-1, true)
-	case key.Matches(msg, keymap.Right):
-		m.cycleFocus(1, false)
-	case key.Matches(msg, keymap.Left):
-		m.cycleFocus(-1, false)
-	case key.Matches(msg, keymap.Down):
-		m.move(m.focus, 1)
-	case key.Matches(msg, keymap.Up):
-		m.move(m.focus, -1)
-	case key.Matches(msg, keymap.Top):
-		m.move(m.focus, -1<<20)
-	case key.Matches(msg, keymap.Bottom):
-		m.move(m.focus, 1<<20)
-	case key.Matches(msg, keymap.Open):
-		m.activate(m.focus)
-	case key.Matches(msg, keymap.Back):
-		m.back()
+	case messages.Loaded:
+		return m.onLoaded(msg)
+	case messages.Done:
+		return m.onDone(msg)
+	case messages.NoteOpened:
+		return m.onNoteOpened(msg)
+	case messages.NoteSaved:
+		return m.onNoteSaved(msg)
+	case messages.SaveDue:
+		return m.onSaveDue(msg)
+	case messages.PreviewReady:
+		m.onPreview(msg)
+	case messages.SearchDone:
+		m.onSearchDone(msg)
+	case messages.Recents:
+		m.onRecents(msg)
+	case messages.ConfigSaved:
+		m.onConfig(msg)
 	}
 	return nil
 }
 
-func (m *Model) onFormKey(msg tea.KeyPressMsg) tea.Cmd {
-	event, cmd := m.form.Update(msg)
-	switch event {
-	case components.FormCancel:
+func (m *Model) onLoaded(msg messages.Loaded) tea.Cmd {
+	if msg.Seq != m.loadSeq {
+		return nil // superseded by a newer load
+	}
+	if msg.Err != nil {
+		m.opts.Logger.Error("load workspace", "error", msg.Err)
+		m.fail("Could not load your data. Press r to retry; details are in terminote.log")
+		return nil
+	}
+	m.data, m.loaded = msg.Data, true
+	for id := range m.marked {
+		if _, ok := m.data.Task(id); !ok {
+			delete(m.marked, id)
+		}
+	}
+	var titles []string
+	for _, n := range m.data.LiveNotes() {
+		titles = append(titles, n.Title)
+	}
+	for _, d := range m.docs {
+		d.editor.SetTitles(titles)
+	}
+	return m.refreshDocument()
+}
+
+func (m *Model) onDone(msg messages.Done) tea.Cmd {
+	m.pending = max(0, m.pending-1)
+	if msg.Err != nil {
+		text := m.explain(msg.Err)
+		m.quitting = false // stay, so that nothing typed is lost
+		if msg.Form && m.form != nil {
+			m.form.Busy, m.form.Err = false, text
+			return nil
+		}
+		m.fail(text)
+		return m.load() // the screen may be out of date
+	}
+	if msg.Form {
 		m.form = nil
-	case components.FormSubmit:
-		m.form.Busy, m.form.Err = true, ""
-		return m.create(m.form.Value(0), m.form.Value(1))
+	}
+	if msg.Notice != "" {
+		m.say(msg.Notice)
+	}
+	if quit := m.quitIfReady(); quit != nil {
+		return quit
+	}
+	cmd := m.load()
+	if msg.Select != nil {
+		m.selected[mainPanel].route = *msg.Select
+	}
+	if msg.GoTo != nil {
+		return tea.Batch(cmd, m.navigate(*msg.GoTo))
 	}
 	return cmd
 }
 
-func (m *Model) onHelpKey(msg tea.KeyPressMsg) {
-	switch {
-	case key.Matches(msg, keymap.Help, keymap.Back, keymap.Quit):
-		m.help = false
-	case key.Matches(msg, keymap.Down):
-		m.helpScroll++
-	case key.Matches(msg, keymap.Up):
-		m.helpScroll--
+func (m *Model) onConfig(msg messages.ConfigSaved) {
+	if msg.Err != nil {
+		m.opts.Logger.Error("save settings", "error", msg.Err)
+		m.fail("Could not save the setting: " + msg.Err.Error())
+		return
+	}
+	m.cfg = msg.Config
+	m.followTheme = m.cfg.Theme == "auto"
+	m.setTheme(m.cfg.Theme == "dark" || m.followTheme && m.terminalDark)
+	for _, d := range m.docs {
+		d.editor.SetVim(m.cfg.Editor.Vim)
+	}
+	m.say("Setting saved")
+}
+
+func (m *Model) setTheme(dark bool) {
+	m.dark, m.styles = dark, styles.New(dark)
+	for _, d := range m.docs {
+		d.editor.SetStyles(m.styles)
 	}
 }
 
-func (m *Model) openForm() { m.form = components.NewForm("New project", "Name", "Description") }
+// quit leaves once all work is saved. A second request leaves at once; Run
+// then still makes a last attempt to save.
+func (m *Model) quit() tea.Cmd {
+	if m.quitting || m.lost {
+		return tea.Quit
+	}
+	m.quitting = true
+	cmds := []tea.Cmd{m.quitIfReady()}
+	for _, d := range m.docs {
+		cmds = append(cmds, m.save(d))
+	}
+	return tea.Batch(cmds...)
+}
 
-func (m *Model) fail(text string) { m.notice, m.failed = text, true }
+func (m *Model) quitIfReady() tea.Cmd {
+	if !m.quitting || m.pending > 0 {
+		return nil
+	}
+	for _, d := range m.docs {
+		if d.dirty() || d.saving {
+			return nil
+		}
+	}
+	return tea.Quit
+}
 
-func (m *Model) setTheme(dark bool) { m.dark, m.styles = dark, styles.New(dark) }
+func (m *Model) tooSmall() bool { return m.width < minWidth || m.height < minHeight }
+
+func (m *Model) interactive() bool {
+	return m.form == nil && m.picker == nil && m.confirm == nil && !m.help && !m.tooSmall()
+}
 
 func (m *Model) layout() layout { return computeLayout(m.width, m.height, m.open, m.focus) }
 
@@ -305,85 +447,253 @@ func (m *Model) cycleFocus(delta int, wrap bool) {
 	}
 }
 
-func (m *Model) navigate(r screens.Route) {
-	m.selected[sidebar] = r
+// navigate opens a route. Rows that are not screens perform their action.
+func (m *Model) navigate(r screens.Route) tea.Cmd {
+	switch r.Kind {
+	case screens.NewProject:
+		m.projectForm(nil)
+		return nil
+	case screens.NewNote:
+		return m.createNote(r.ID, "")
+	case screens.OpenDaily:
+		return m.openDaily(r.ID)
+	case screens.Setting:
+		return m.nextSetting(r.ID)
+	case screens.Section:
+		return nil
+	case screens.Milestone:
+		return m.toggleMilestone(r.ID)
+	}
+	m.selected[sidebar] = selection{route: m.sidebarRow(r)}
+	m.focus = mainPanel
 	if r == m.route {
-		return
+		return nil
 	}
 	m.history = append(m.history, m.route)
-	m.show(r)
+	return m.show(r)
 }
 
-func (m *Model) back() {
-	if n := len(m.history); n > 0 {
-		r := m.history[n-1]
-		m.history = m.history[:n-1]
-		m.selected[sidebar] = r
-		m.show(r)
+func (m *Model) back() tea.Cmd {
+	n := len(m.history)
+	if n == 0 {
+		return nil
 	}
+	r := m.history[n-1]
+	m.history = m.history[:n-1]
+	m.selected[sidebar] = selection{route: m.sidebarRow(r)}
+	return m.show(r)
 }
 
-func (m *Model) show(r screens.Route) {
+// sidebarRow is the sidebar entry under which r belongs.
+func (m *Model) sidebarRow(r screens.Route) screens.Route {
+	projectOr := func(id string, k screens.Kind) screens.Route {
+		if p, ok := m.data.Project(id); ok && p.Status != project.Archived {
+			return screens.Route{Kind: screens.Project, ID: id}
+		}
+		return screens.Route{Kind: k}
+	}
+	switch r.Kind {
+	case screens.Note:
+		n, _ := m.data.Note(r.ID)
+		if n.DailyDate != nil {
+			return screens.Route{Kind: screens.Daily}
+		}
+		return projectOr(n.ProjectID, screens.Notes)
+	case screens.Task:
+		t, _ := m.data.Task(r.ID)
+		return projectOr(t.ProjectID, screens.Tasks)
+	case screens.Tag:
+		return screens.Route{Kind: screens.Tags}
+	case screens.Day:
+		return screens.Route{Kind: screens.Calendar}
+	}
+	return r
+}
+
+func (m *Model) show(r screens.Route) tea.Cmd {
+	leave := m.closeDocument()
+	from := m.route
 	m.route = r
 	m.scroll[mainPanel], m.scroll[details] = 0, 0
+	m.selected[details] = selection{}
+	m.selected[mainPanel] = selection{route: from} // going back lands on the row we came from
+	clear(m.marked)
+	if r.Kind == screens.Note {
+		return tea.Batch(leave, m.openNote(r.ID))
+	}
+	return leave
 }
 
-// page builds the content of p for its current size.
-func (m *Model) page(p panel, l layout) screens.Page {
-	c := screens.Context{
-		Styles: m.styles, Workspace: m.opts.Workspace, DatabasePath: m.opts.DatabasePath,
-		Location: m.opts.Location, Projects: m.projects, Loaded: m.loaded,
-		Width: l[p].w - components.FrameWidth, Focused: m.focus == p, Selected: m.selected[p],
+// context is what screens need to draw panel p.
+func (m *Model) context(p panel, l layout) screens.Context {
+	return screens.Context{
+		Styles: m.styles, Workspace: m.opts.Workspace, Config: m.cfg, Data: m.data, Loaded: m.loaded,
+		Now: m.now(), Width: l[p].w - components.FrameWidth, TaskView: m.taskView, TaskSort: m.taskSort,
+		Filter: m.filters[m.route], Marked: m.marked, Day: m.day,
 	}
+}
+
+// pageKey is everything the content of a page depends on. The selection is not
+// part of it because rows are painted only when they are drawn.
+type pageKey struct {
+	width    int
+	route    screens.Route
+	target   screens.Route // details only
+	open     screens.NoteText
+	data     *library.Snapshot
+	loaded   bool
+	view     task.View
+	sort     task.Sort
+	filter   string
+	day      domain.Date
+	dark     bool
+	settings config.Config
+	minute   int64
+}
+
+type cachedPage struct {
+	key  pageKey
+	page *screens.Page
+}
+
+// page returns the content of p for its current size, rebuilding it only when
+// something it shows has changed.
+func (m *Model) page(p panel, l layout) *screens.Page {
+	c := m.context(p, l)
+	k := pageKey{
+		width: c.Width, route: m.route, data: m.data, loaded: m.loaded, view: m.taskView, sort: m.taskSort,
+		filter: c.Filter, day: m.day, dark: m.dark, settings: m.cfg, minute: c.Now.Unix() / 60,
+	}
+	if p == details {
+		k.target = m.mainTarget(l)
+		if m.doc != nil {
+			k.open = m.doc.count()
+		}
+	}
+	if have := m.pages[p]; have.page != nil && have.key == k {
+		return have.page
+	}
+	var page screens.Page
 	switch p {
 	case sidebar:
-		return screens.Sidebar(c, m.route)
+		page = screens.Sidebar(c, m.route)
 	case details:
-		c.Selected = m.selected[mainPanel]
-		return screens.Details(c, m.route)
+		page = screens.Details(c, k.target, k.open)
 	default:
-		return screens.Main(c, m.route)
+		page = screens.Main(c, m.route)
 	}
+	m.pages[p] = cachedPage{k, &page}
+	return &page
+}
+
+// current returns the selected line of page, or -1.
+func (m *Model) current(p panel, page *screens.Page) int {
+	items := page.Items()
+	if len(items) == 0 {
+		return -1
+	}
+	for _, i := range items {
+		if page.Lines[i].Route == m.selected[p].route {
+			return i
+		}
+	}
+	return items[min(m.selected[p].index, len(items)-1)]
+}
+
+func (m *Model) choose(p panel, page *screens.Page, line int) {
+	for n, i := range page.Items() {
+		if i == line {
+			m.selected[p] = selection{page.Lines[i].Route, n}
+		}
+	}
+	if p == mainPanel {
+		m.scroll[details], m.selected[details] = 0, selection{}
+	}
+}
+
+// mainTarget is what the main panel is about: its selected row, or else the
+// thing the whole screen shows.
+func (m *Model) mainTarget(l layout) screens.Route {
+	if m.route.Kind == screens.Note {
+		return m.route
+	}
+	if !l.visible(mainPanel) {
+		l[mainPanel] = l[details]
+	}
+	page := m.page(mainPanel, l)
+	if i := m.current(mainPanel, page); i >= 0 {
+		return page.Lines[i].Route
+	}
+	return m.route
+}
+
+// target is what an action key applies to in the focused panel.
+func (m *Model) target() screens.Route {
+	l := m.layout()
+	if m.focus == mainPanel {
+		return m.mainTarget(l)
+	}
+	page := m.page(m.focus, l)
+	if i := m.current(m.focus, page); i >= 0 {
+		return page.Lines[i].Route
+	}
+	return m.mainTarget(l)
 }
 
 // offset is the first visible line of p.
-func (m *Model) offset(p panel, l layout, page screens.Page) int {
+func (m *Model) offset(p panel, l layout, page *screens.Page) int {
 	rows := l[p].h - components.FrameHeight
-	if i := page.Selected(m.selected[p]); i >= 0 {
-		return components.ScrollOffset(len(page.Lines), rows, page.Items[i].Line)
+	if i := m.current(p, page); i >= 0 {
+		if items := page.Items(); i == items[0] && i < rows {
+			return 0 // show what comes before the first item
+		}
+		return components.ScrollOffset(len(page.Lines), rows, i)
 	}
 	return max(0, min(m.scroll[p], len(page.Lines)-rows))
 }
 
 // move shifts the selection of p, or scrolls it if it has nothing to select.
 func (m *Model) move(p panel, delta int) {
+	if p == mainPanel && m.route.Kind == screens.Note {
+		m.moveInNote(delta)
+		return
+	}
+	if p == mainPanel && m.route.Kind == screens.Calendar {
+		m.day = m.day.AddDays(7 * max(-52, min(delta, 52)))
+		return
+	}
 	l := m.layout()
 	page := m.page(p, l)
-	if i := page.Selected(m.selected[p]); i >= 0 {
-		i = max(0, min(i+delta, len(page.Items)-1))
-		m.selected[p] = page.Items[i].Route
-		if p == mainPanel {
-			m.scroll[details] = 0
-		}
+	items := page.Items()
+	if len(items) == 0 {
+		rows := l[p].h - components.FrameHeight
+		m.scroll[p] = max(0, min(m.offset(p, l, page)+delta, len(page.Lines)-rows))
 		return
 	}
-	rows := l[p].h - components.FrameHeight
-	m.scroll[p] = max(0, min(m.offset(p, l, page)+delta, len(page.Lines)-rows))
+	cur := m.current(p, page)
+	for n, i := range items {
+		if i == cur {
+			m.choose(p, page, items[max(0, min(n+delta, len(items)-1))])
+			return
+		}
+	}
 }
 
-func (m *Model) activate(p panel) {
+func (m *Model) activate(p panel) tea.Cmd {
+	if p == mainPanel {
+		switch m.route.Kind {
+		case screens.Note:
+			m.startWriting()
+			return nil
+		case screens.Calendar:
+			return m.navigate(screens.Route{Kind: screens.Day, ID: m.day.String()})
+		}
+	}
 	page := m.page(p, m.layout())
-	i := page.Selected(m.selected[p])
-	if i < 0 {
-		return
+	if i := m.current(p, page); i >= 0 {
+		return m.navigate(page.Lines[i].Route)
 	}
-	r := page.Items[i].Route
-	if r.Kind == screens.NewProject {
-		m.openForm()
-		return
-	}
-	m.navigate(r)
-	m.focus = mainPanel
+	return nil
 }
 
 func (m *Model) panelAt(l layout, x, y int) (panel, bool) {
@@ -403,23 +713,27 @@ func (m *Model) onClick(x, y int) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	wasFocused := m.focus == p
 	page := m.page(p, l)
 	line := m.offset(p, l, page) + y - l[p].y - 1
-	wasFocused := m.focus == p
 	m.focus = p
 	if y == l[p].y || y == l[p].y+l[p].h-1 {
 		return nil // the border
 	}
-	current := page.Selected(m.selected[p])
-	for i, item := range page.Items {
-		if item.Line != line {
-			continue
-		}
-		m.selected[p] = item.Route
-		if p == sidebar || (wasFocused && i == current) {
-			m.activate(p)
-		}
-		break
+	if p == mainPanel && m.route.Kind == screens.Note {
+		m.clickEditor(x, y, false)
+		return nil
+	}
+	if m.writing() {
+		m.doc.writing = false
+	}
+	if line >= len(page.Lines) || page.Lines[line].Route.Kind == "" {
+		return nil
+	}
+	again := wasFocused && line == m.current(p, page)
+	m.choose(p, page, line)
+	if p == sidebar || again {
+		return m.activate(p)
 	}
 	return nil
 }
@@ -437,88 +751,111 @@ func (m *Model) onWheel(msg tea.MouseWheelMsg) {
 	}
 }
 
-func (m *Model) View() tea.View {
-	v := tea.NewView(m.render())
-	v.AltScreen = true
-	v.WindowTitle = "TermiNote"
-	if m.opts.Mouse {
-		v.MouseMode = tea.MouseModeCellMotion
-	}
-	// Leave the terminal's own background alone unless the theme clashes.
-	if m.dark != m.terminalDark {
-		v.BackgroundColor = m.styles.Background
-	}
-	return v
-}
-
-func (m *Model) render() string {
-	if m.width <= 0 || m.height <= 0 {
-		return "" // the size is not known yet
-	}
-	if m.tooSmall() {
-		lines := components.Wrap("Terminal too small. Please enlarge it, or press ctrl+c to quit.", m.width)
-		out := make([]string, m.height)
-		for i := range out {
-			if i < len(lines) {
-				out[i] = lines[i]
-			}
-			out[i] = m.styles.Text.Render(components.Fit(out[i], m.width))
-		}
-		return strings.Join(out, "\n")
-	}
-	l := m.layout()
-	var columns []string
-	for p := range panelCount {
-		if !l.visible(p) {
-			continue
-		}
-		page := m.page(p, l)
-		columns = append(columns, components.Panel(m.styles, page.Title, page.Lines,
-			m.offset(p, l, page), l[p].w, l[p].h, m.focus == p))
-	}
-	screen := lipgloss.JoinHorizontal(lipgloss.Top, columns...) + "\n" + m.statusBar()
+func (m *Model) onPaste(msg tea.PasteMsg) tea.Cmd {
 	switch {
+	case m.tooSmall() || m.help || m.confirm != nil:
 	case m.form != nil:
-		return components.Overlay(m.styles, screen, m.form.View(m.styles, m.width-4), m.width, m.height)
+		_, cmd := m.form.Update(msg)
+		return cmd
+	case m.picker != nil:
+		return m.updatePicker(msg)
+	case m.writing():
+		return m.doc.editor.Update(msg)
+	}
+	return nil
+}
+
+func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
+	if key.Matches(msg, keymap.ForceQuit) {
+		// While text is selected, ctrl+c copies, as in most terminals.
+		if m.interactive() && m.writing() && m.doc.editor.HasSelection() {
+			return m.doc.editor.Update(msg)
+		}
+		return m.quit()
+	}
+	switch {
+	case m.tooSmall():
+		return nil // nothing is visible to act on
+	case m.confirm != nil:
+		return m.onConfirmKey(msg)
+	case m.form != nil:
+		return m.onFormKey(msg)
+	case m.picker != nil:
+		return m.updatePicker(msg)
 	case m.help:
-		return components.Overlay(m.styles, screen, m.helpView(), m.width, m.height)
+		m.onHelpKey(msg)
+		return nil
 	}
-	return screen
+	m.notice, m.failed, m.lost, m.quitting = "", false, false, false
+	if m.route.Kind == screens.Note && m.focus == mainPanel {
+		if cmd, handled := m.onNoteKey(msg); handled {
+			return cmd
+		}
+	}
+	if m.route.Kind == screens.Calendar && m.focus == mainPanel && m.onCalendarKey(msg) {
+		return nil
+	}
+	return m.onCommandKey(msg)
 }
 
-func (m *Model) statusBar() string {
-	left := m.styles.Muted.Render(m.opts.Workspace.Name)
-	if m.notice != "" {
-		left = m.styles.Success.Render("✓ " + m.notice)
-		if m.failed {
-			left = m.styles.Danger.Render("! " + m.notice)
-		}
+func (m *Model) onCalendarKey(msg tea.KeyPressMsg) bool {
+	month := func(delta int) {
+		first := domain.Date{Year: m.day.Year, Month: m.day.Month, Day: 1}
+		last := domain.DateOf(first.Time().AddDate(0, delta+1, -1)) // of the new month
+		last.Day = min(last.Day, m.day.Day)
+		m.day = last
 	}
-	hints := []key.Binding{keymap.Help, keymap.New}
-	if m.focus != details {
-		hints = append(hints, keymap.Open)
+	switch {
+	case key.Matches(msg, keymap.DayLeft):
+		m.day = m.day.AddDays(-1)
+	case key.Matches(msg, keymap.DayRight):
+		m.day = m.day.AddDays(1)
+	case key.Matches(msg, keymap.PrevMonth), key.Matches(msg, keymap.PageUp):
+		month(-1)
+	case key.Matches(msg, keymap.NextMonth), key.Matches(msg, keymap.PageDown):
+		month(1)
+	case key.Matches(msg, keymap.Top):
+		m.day = m.today()
+	default:
+		return false
 	}
-	if len(m.history) > 0 {
-		hints = append(hints, keymap.Back)
-	}
-	hints = append(hints, keymap.NextPanel, keymap.Quit)
-	return components.StatusBar(m.styles, left, hints, m.width)
+	return true
 }
 
-func (m *Model) helpView() string {
-	var lines []string
-	for i, g := range keymap.HelpGroups() {
-		if i > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, m.styles.Muted.Render(strings.ToUpper(g.Title)))
-		for _, b := range g.Bindings {
-			h := b.Help()
-			lines = append(lines, m.styles.Accent.Render(components.Fit(h.Key, 11))+m.styles.Text.Render(h.Desc))
-		}
+func (m *Model) onConfirmKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, keymap.Yes):
+		action := m.confirm.action
+		m.confirm = nil
+		return action()
+	case key.Matches(msg, keymap.No):
+		m.confirm = nil
 	}
-	height := min(len(lines)+components.FrameHeight, m.height-2)
-	// Clamp here because the limit depends on the current terminal height.
-	m.helpScroll = max(0, min(m.helpScroll, len(lines)+components.FrameHeight-height))
-	return components.Panel(m.styles, "Keyboard shortcuts · esc to close", lines, m.helpScroll, min(46, m.width-4), height, true)
+	return nil
+}
+
+func (m *Model) onFormKey(msg tea.KeyPressMsg) tea.Cmd {
+	event, cmd := m.form.Update(msg)
+	switch event {
+	case components.FormCancel:
+		m.form = nil
+	case components.FormSubmit:
+		return m.submit(m.form)
+	}
+	return cmd
+}
+
+func (m *Model) onHelpKey(msg tea.KeyPressMsg) {
+	switch {
+	case key.Matches(msg, keymap.Help, keymap.Back, keymap.Quit):
+		m.help = false
+	case key.Matches(msg, keymap.Down):
+		m.helpScroll++
+	case key.Matches(msg, keymap.Up):
+		m.helpScroll--
+	case key.Matches(msg, keymap.PageDown):
+		m.helpScroll += 10
+	case key.Matches(msg, keymap.PageUp):
+		m.helpScroll -= 10
+	}
 }

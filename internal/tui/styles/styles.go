@@ -48,7 +48,11 @@ func New(dark bool) Styles {
 		Success:    fg("#23794F", "#7FC8A0"),
 		Warning:    fg("#946200", "#E3B86B"),
 		Danger:     fg("#B3303E", "#F08A95"),
-		palette:    map[string]lipgloss.Style{"blue": accent},
+		palette: map[string]lipgloss.Style{
+			"blue": accent, "green": fg("#23794F", "#7FC8A0"), "amber": fg("#946200", "#E3B86B"),
+			"red": fg("#B3303E", "#F08A95"), "violet": fg("#7A3FC0", "#BE9BF5"),
+			"teal": fg("#0F7480", "#6FC7CF"), "gray": fg("#646A76", "#8B919E"),
+		},
 	}
 }
 

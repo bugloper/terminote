@@ -3,38 +3,29 @@
 | Milestone | State |
 |---|---|
 | M1 Foundation | Done |
-| M2 Projects and tasks | Project create and list only |
-| M3 Notes and editor | Not started |
-| M4 Productivity | Not started |
-| M5 Reliability and portability | Not started |
-| M6 Release | Not started |
+| M2 Projects and tasks | Done |
+| M3 Notes and editor | Done |
+| M4 Productivity: links, daily notes, calendar, dashboard, search, palette | Done |
+| M5 Reliability and portability: CLI, backup, import, export, doctor | Done |
+| M6 Release: cross-platform builds, docs | Builds done; no release published |
 
-## M1
+## Measured
 
-- Bootstrap, config, file logging, workspace created on first run.
-- SQLite with WAL, foreign keys, busy timeout and transactional migrations.
-- Tables for every entity in the specification. Only `workspaces` and
-  `projects` are used by the app so far.
-- Responsive layout, sidebar navigation with history, status bar, help, dark
-  and light themes, mouse.
-- Creating a project, in the TUI and the CLI. This belongs to M2; it came
-  forward so that M1 exercises every layer with real data.
+On an Apple M1, with the benchmarks in the repository:
 
-## Deliberately not there yet
-
-- Config keys for features that do not exist (editor, autosave, Vim keys, week
-  start, daily template, backup). Each arrives with its feature.
-- FTS5 tables, which arrive with search in M4. An FTS index cannot safely use
-  the implicit rowids of our UUID-keyed tables, because `VACUUM` may renumber
-  them, so it needs its own integer-keyed document table.
-- Ctrl+P and `/` are unbound until the palette and search exist.
-- "Notes" under LIBRARY, because it duplicates "All Notes" under WORKSPACE.
+| What | Data | Time |
+|---|---|---|
+| Key press and full redraw | 10,000 tasks, 5,000 notes | 1–20 ms |
+| Key press and redraw in the editor | a 20,000-line note | 1.4 ms |
+| Load the workspace | 5,000 notes, 2,000 tasks | 29 ms |
+| Full-text search | same | 5 ms |
 
 ## Known limits
 
-- Every project row is rendered on each frame. That is fine for hundreds;
-  the task and note lists should render only visible rows.
-- `terminote.log` is never rotated. Only errors are logged.
-- A task's section is not yet checked to belong to the task's project. M2 must
-  enforce that when it adds task writes.
 - Windows and Linux builds compile but have not been run.
+- Attachments are listed in the interface but added and saved with the CLI.
+- Images in the preview are shown as links, not drawn.
+- The Vim mode covers common motions and edits, not all of Vim.
+- There is one workspace per database; use `--config` for another.
+- If the terminal is closed in the instant an autosave is running and more was
+  typed since, the newer text is kept as a "(conflict …)" copy.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,6 +14,9 @@ import (
 
 // ErrNotFound reports that a requested entity does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrConflict reports that stored data changed since it was read.
+var ErrConflict = errors.New("changed elsewhere")
 
 // ValidationError reports a value the user can correct.
 type ValidationError struct {
@@ -31,6 +33,15 @@ func NewID() (string, error) {
 		return "", fmt.Errorf("generate id: %w", err)
 	}
 	return id.String(), nil
+}
+
+// ParseID checks that s is a UUID in its usual form.
+func ParseID(s string) (string, error) {
+	id, err := uuid.Parse(s)
+	if err != nil || id.String() != s {
+		return "", &ValidationError{"id", "is not a valid identifier"}
+	}
+	return s, nil
 }
 
 // CleanLine validates a required single-line label such as a name or title.
@@ -99,21 +110,12 @@ func (p Priority) String() string {
 	}
 }
 
-// Date is a calendar day with no time zone, as used for start and due dates.
-type Date struct {
-	Year  int
-	Month time.Month
-	Day   int
-}
-
-// ParseDate reads a YYYY-MM-DD date.
-func ParseDate(s string) (Date, error) {
-	t, err := time.Parse(time.DateOnly, s)
-	if err != nil {
-		return Date{}, &ValidationError{"date", "must be a valid YYYY-MM-DD date"}
+// ParsePriority reads a priority name.
+func ParsePriority(s string) (Priority, error) {
+	for p := PriorityNone; p <= PriorityUrgent; p++ {
+		if strings.EqualFold(s, p.String()) {
+			return p, nil
+		}
 	}
-	y, m, d := t.Date()
-	return Date{y, m, d}, nil
+	return 0, &ValidationError{"priority", "must be none, low, medium, high or urgent"}
 }
-
-func (d Date) String() string { return fmt.Sprintf("%04d-%02d-%02d", d.Year, d.Month, d.Day) }
