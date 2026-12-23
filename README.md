@@ -163,3 +163,7 @@ detector and `make bench` the benchmarks. `make generate` needs
 [sqlc](https://sqlc.dev). `make -j2 release VERSION=1.0.0` builds binaries for
 every platform into `dist/`. See [docs/DECISIONS.md](docs/DECISIONS.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
+
+## License
+
+[MIT](LICENSE)
