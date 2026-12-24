@@ -26,6 +26,7 @@ func Render(content string, width int, dark bool) (string, error) {
 	for _, h := range []*ansi.StyleBlock{&style.H2, &style.H3, &style.H4, &style.H5, &style.H6} {
 		h.Prefix = "" // show headings, not their markup
 	}
+	style.Task.Ticked, style.Task.Unticked = "☑ ", "☐ "
 	underline := true
 	style.H2.Underline = &underline
 	r, err := glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(max(10, width)))

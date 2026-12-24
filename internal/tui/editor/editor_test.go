@@ -111,7 +111,12 @@ func TestEditing(t *testing.T) {
 		"indent item":               {"- a", []string{"tab", "tab", "shift+tab", ":x"}, "  x- a"},
 		"indent selection":          {"a\nb", []string{"ctrl+a", "tab"}, "  a\n  b"},
 		"toggle checkbox":           {"- [ ] a", []string{"ctrl+t"}, "- [x] a"},
-		"toggle ignores others":     {"plain [ ]", []string{"ctrl+t"}, "plain [ ]"},
+		"make a checkbox":           {"  plain", []string{"end", "ctrl+t", ":!"}, "  - [ ] plain!"},
+		"checkbox from a bullet":    {"- plain", []string{"end", "ctrl+t", ":!"}, "- [ ] plain!"},
+		"checkbox from a number":    {"1. plain", []string{"end", "ctrl+t", ":!"}, "1. [ ] plain!"},
+		"checkbox on an empty line": {"", []string{"ctrl+t", ":x"}, "- [ ] x"},
+		"undo a new checkbox":       {"plain", []string{"ctrl+t", "ctrl+z"}, "plain"},
+		"no checkbox inside code":   {"```\nx", []string{"ctrl+end", "ctrl+t"}, "```\nx"},
 	} {
 		t.Run(name, func(t *testing.T) { want(t, edit(tc.start).press(tc.keys...), tc.want) })
 	}
@@ -328,5 +333,28 @@ func BenchmarkTypingInLongNote(b *testing.B) {
 	for b.Loop() {
 		m.press(":a")
 		m.View(120, 60, true)
+	}
+}
+
+func TestCheckboxesAreDrawnAndClickable(t *testing.T) {
+	t.Parallel()
+	m := edit("text\n- [ ] one\n- [x] two\n1. [ ] three\n```\n- [ ] code")
+	screen := func() string { return ansi.Strip(strings.Join(m.View(40, 8, true), "\n")) }
+	for _, w := range []string{"    ☐ one", "    ☑ two", "1.   ☐ three", "- [ ] code"} {
+		if !strings.Contains(screen(), w) {
+			t.Errorf("screen lacks %q:\n%s", w, screen())
+		}
+	}
+	m.Click(m.gutter+4, 1, false)
+	m.Click(m.gutter+4, 2, false)
+	m.Click(m.gutter+4, 5, false) // code is only text
+	want(t, m, "text\n- [x] one\n- [ ] two\n1. [ ] three\n```\n- [ ] code")
+	m.Click(m.gutter+6, 1, false)
+	if m.buf.cur != (pos{1, 6}) || !strings.Contains(screen(), "☑ one") {
+		t.Errorf("cursor at %v:\n%s", m.buf.cur, screen())
+	}
+	m.press("left", "left") // onto the marker, which shows as Markdown
+	if !strings.Contains(screen(), "- [x] one") {
+		t.Errorf("the marker cannot be edited:\n%s", screen())
 	}
 }

@@ -36,6 +36,40 @@ var (
 	}
 )
 
+// Checkboxes as they are drawn. The text keeps its Markdown form.
+const (
+	emptyBox   = "☐"
+	checkedBox = "☑"
+)
+
+// boxAt finds the checkbox of a checklist line: where its marker begins, and
+// the byte range of its brackets.
+func boxAt(line string) (marker, open, end int, ok bool) {
+	m := taskMarker.FindStringSubmatchIndex(line)
+	if m == nil {
+		return 0, 0, 0, false
+	}
+	return len(line) - len(strings.TrimLeft(line, " \t")), m[2], m[3], true
+}
+
+// drawBox returns what to show in place of some bytes of a checklist line. The
+// width stays the same, so nothing else needs to know about it.
+func drawBox(line string) map[int]string {
+	marker, open, end, ok := boxAt(line)
+	if !ok {
+		return nil
+	}
+	box := checkedBox
+	if line[open+1] == ' ' {
+		box = emptyBox
+	}
+	shown := map[int]string{open: " ", open + 1: " ", end - 1: box}
+	if strings.IndexByte("-*+", line[marker]) >= 0 { // a number stays visible
+		shown[marker] = " "
+	}
+	return shown
+}
+
 // highlight styles one line of Markdown source.
 func highlight(st styles.Styles, line string, inCode bool) []span {
 	whole := func(s lipgloss.Style) []span { return []span{{0, len(line), s}} }

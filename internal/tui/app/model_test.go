@@ -569,11 +569,10 @@ func TestNoteModesAndLinks(t *testing.T) {
 		_, _, n := h.seed()
 		h.open(screens.Note, n)
 		h.press("ctrl+e")
-		h.sees("Preview", "[ ] one")
-		h.lacks("- [ ] one")
+		h.sees("Preview", "☐ one")
 		h.send(tea.WindowSizeMsg{Width: 200, Height: 40})
 		h.press("ctrl+e")
-		h.sees("- [ ] one", "│ [ ] one")
+		h.sees("    ☐ one", "│ ☐ one")
 		h.press("ctrl+e", "enter", "down", "down")
 		for range 6 {
 			h.press("right")

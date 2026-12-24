@@ -65,12 +65,14 @@ var (
 	Find       = bind("ctrl+f", "find", "ctrl+f")
 	Replace    = bind("ctrl+r", "find and replace", "ctrl+r")
 
+	Checkbox = bind("ctrl+t", "checkbox", "ctrl+t")
+
 	// Handled inside the editor; listed here for the help screen.
 	editorHelp = []key.Binding{
 		bind("ctrl+z/y", "undo / redo", "ctrl+z"),
 		bind("shift+arrows", "select", "shift+left"),
 		bind("ctrl+c/x/v", "copy / cut / paste", "ctrl+x"),
-		bind("ctrl+t", "toggle checkbox", "ctrl+t"),
+		Checkbox,
 		bind("ctrl+b", "bold", "ctrl+b"),
 		bind("alt+i", "italic", "alt+i"),
 		bind("[[", "link to a note", "[["),

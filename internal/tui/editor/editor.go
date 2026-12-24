@@ -37,7 +37,7 @@ type Editor interface {
 	Click(x, y int, extend bool)
 	// HasSelection reports whether text is selected.
 	HasSelection() bool
-	// ToggleCheckbox flips the checklist item at the cursor.
+	// ToggleCheckbox flips the checklist item at the cursor, if there is one.
 	ToggleCheckbox() bool
 	// LinkAtCursor returns the title of the [[link]] at the cursor.
 	LinkAtCursor() (string, bool)
@@ -114,6 +114,26 @@ func (m *Model) ToggleCheckbox() bool {
 	}
 	return ok
 }
+
+// makeCheckbox flips the checklist item at the cursor, or turns any other line
+// into one.
+func (m *Model) makeCheckbox() {
+	if m.ToggleCheckbox() || m.inCode(m.buf.cur.line) {
+		return
+	}
+	cur, line := m.buf.cur, m.buf.line()
+	at, add := len(line)-len(strings.TrimLeft(line, " \t")), "- [ ] "
+	if g := itemStart.FindStringSubmatchIndex(line); g != nil && g[10] >= 0 { // already a list item
+		at, add = g[1], "[ ] "
+	}
+	m.buf.replace(pos{cur.line, at}, pos{cur.line, at}, add, editOther)
+	if cur.col >= at {
+		cur.col += len(add)
+	}
+	m.buf.cur = cur
+}
+
+func (m *Model) inCode(line int) bool { return codeLines(m.buf.lines, line, line+1)[0] }
 
 func (m *Model) MoveLines(delta int) {
 	goal := m.buf.goal
@@ -239,7 +259,7 @@ func (m *Model) key(msg tea.KeyPressMsg) {
 	case "ctrl+v":
 		b.insert(note.CleanContent(m.clipboard()), editOther)
 	case "ctrl+t":
-		m.ToggleCheckbox()
+		m.makeCheckbox()
 	case "ctrl+b":
 		m.surround("**")
 	case "alt+i":
@@ -412,7 +432,16 @@ func (m *Model) Click(x, y int, extend bool) {
 		line, r = line+1, 0
 		rows = wrap(m.buf.lines[line], m.width)
 	}
-	m.buf.moveTo(pos{line, colAt(m.buf.lines[line], rows[r], max(0, x-m.gutter))}, extend)
+	text := m.buf.lines[line]
+	col := colAt(text, rows[r], max(0, x-m.gutter))
+	if _, open, end, ok := boxAt(text); ok && !extend && x >= m.gutter && col >= open && col < end && !m.inCode(line) {
+		cur := m.buf.cur
+		m.buf.cur = pos{line, col}
+		m.ToggleCheckbox()
+		m.buf.cur = cur // ticking a box does not interrupt writing elsewhere
+		return
+	}
+	m.buf.moveTo(pos{line, col}, extend)
 }
 
 // scroll keeps the cursor in view.
@@ -498,6 +527,14 @@ func (m *Model) painter(line int, inCode, focused bool) func(r row, lastRow bool
 			spans = append(spans, span{hit[0], hit[1], m.styles.Strong.Background(m.styles.Selection).Underline(true)})
 		}
 	}
+	var boxes map[int]string
+	if !inCode {
+		boxes = drawBox(text)
+		// Show the Markdown itself while the cursor is inside it.
+		if marker, _, end, ok := boxAt(text); ok && focused && m.buf.cur.line == line && m.buf.cur.col >= marker && m.buf.cur.col < end {
+			boxes = nil
+		}
+	}
 	from, to, selected := m.buf.selection()
 	styleAt := make([]int, len(text)+1) // index into spans
 	for i, s := range spans {
@@ -531,7 +568,9 @@ func (m *Model) painter(line int, inCode, focused bool) func(r row, lastRow bool
 					runStyle = runStyle.Reverse(true)
 				}
 			}
-			if text[i] == '\t' {
+			if box, ok := boxes[i]; ok {
+				run.WriteString(box)
+			} else if text[i] == '\t' {
 				run.WriteString(strings.Repeat(" ", w))
 			} else {
 				run.WriteString(text[i : i+n])

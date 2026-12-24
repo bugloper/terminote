@@ -99,7 +99,7 @@ func (m *Model) statusBar() string {
 // hints lists the most useful keys for what has focus.
 func (m *Model) hints() []key.Binding {
 	if m.writing() {
-		return []key.Binding{keymap.StopWrite, keymap.Mode, keymap.Find, keymap.FollowLink, keymap.Palette}
+		return []key.Binding{keymap.StopWrite, keymap.Checkbox, keymap.Mode, keymap.Find, keymap.FollowLink, keymap.Palette}
 	}
 	hints := []key.Binding{keymap.Help}
 	if m.route.Kind == screens.Note && m.focus == mainPanel {

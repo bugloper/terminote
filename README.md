@@ -70,7 +70,8 @@ In a note, `enter` starts writing and `esc` stops:
 | `[[` | Complete a link to another note |
 | `ctrl+g` | Follow the link at the cursor, creating the note if needed |
 | `ctrl+f`, `ctrl+r` | Find, find and replace |
-| `ctrl+t`, `ctrl+b`, `alt+i` | Checkbox, bold, italic |
+| `ctrl+t` | Make the line a checkbox, or tick it; a click ticks it too |
+| `ctrl+b`, `alt+i` | Bold, italic |
 | `ctrl+z` / `ctrl+y` | Undo, redo |
 | `shift+arrows`, `ctrl+c` / `x` / `v` | Select, copy, cut, paste |
 
